@@ -1,0 +1,362 @@
+---
+title: "bird interactions only plants"
+output: html_document
+date: "2025-09-02"
+---
+
+#cargando los datos para evaluar bird community
+```{r setup, include=FALSE}
+
+data_T<- read.csv('/Users/karol/Desktop/HMSC_4/hmsc_plants.csv')
+data_T$site_plant <- paste(data_T$Site, data_T$Plant_species, sep = "-")# mi unidade de muestreo
+library(fossil)
+species_matrix <- create.matrix(data_T, tax.name = "Bird_species", locality = "site_plant", 
+                                abund.col = "Visitting_number", abund = TRUE)  
+speciesM<-t(species_matrix) #18. 37
+
+```
+
+
+
+#para crear los Y con las variables 
+```{r}
+library(dplyr)
+# unit sample is site_plant
+data_T2<-data_T %>%distinct(site_plant, .keep_all = TRUE) 
+cov_matrix<-data_T2[,2:24]
+
+# we now need to match it with species matrix to get the same number of row
+##Y
+speciesM<-as.data.frame(speciesM)
+
+Y<-speciesM  #37 1
+
+```
+
+#ahora los ramdom effects, only use site to see community birds response
+```{r}
+#STUDYDESING
+library(dplyr)
+library(Hmsc)
+
+studyDesign1 = data.frame(site = as.factor(data_T2$Site), plot=as.factor(data_T2$Plant_species)) # need tp have the same number of row than Y and XData 
+##426 1
+rLs = HmscRandomLevel(units=studyDesign1$site)
+
+```
+
+
+```{r}
+##XDATA
+
+XData3 = data.frame(Fruit_size=scale(data_T2$Fruit_size)) 
+
+
+#XData = data.frame(Trema=scale(data_T2$Trema_micrantha),
+                   Capsicum=scale(data_T2$Capsicum_baccatum),
+                   Sylvestris=scale(data_T2$Casearia_sylvestris),
+                   Acnistus=scale(data_T2$Acnistus_arborescens))
+
+#XData2 = data.frame(Fruit_total=scale(data_T2$Total_fruit),
+                    Plant_sp=as.factor(data_T2$Plant_species)) #37. 1
+
+###formula para comunidad de aves
+
+XFormula = ~ Trema+Capsicum+Sylvestris+Acnistus
+
+
+XFormula2 = ~ Fruit_size
+
+```
+
+```{r}
+##filogenia##
+library(ape)
+phyloTree <- read.tree(file.path("/Users/karol/Desktop/HMSC_4/birds_13sp.tre"))
+plot(phyloTree , show.tip.label = FALSE, no.margin = TRUE)
+
+if (is.null(phyloTree$edge.length)) {
+  phyloTree <- compute.brlen(phyloTree, method = "Grafen")}
+
+```
+
+```{r}
+
+##BIRD TRAITS
+
+traits = read.csv(file.path("/Users/karol/Desktop/HMSC_4/Bird_traits_2.csv"), stringsAsFactors = TRUE) #
+
+
+TrData_test <- data.frame( species = traits$Bird_species,
+                           Guild = traits$Frugivory_degree,
+                           Gape  = traits$Bill_width)
+                         
+
+#create rownames
+TrData_test= data.frame(TrData_test, row.names = 1) 
+TrData <- TrData_test[colnames(Y), ]
+TrFormula = ~Guild + Gape
+```
+
+#try: XFormula = ~ Trema+Capsicum+Sylvestris+Acnistus
+
+```{r}
+
+nChains = 4 # 4 is most recomendent
+samples = 30000
+thin = 30
+transient = 1000*thin # burn-in
+verbose=10*thin #how frequent you see the mcmc progress
+
+Msp= Hmsc( Y=Y, XData = XData, XFormula=XFormula, studyDesign=studyDesign1, distr="poisson", ranLevels=list(site=rLs)) 
+
+start.time <- Sys.time()
+Msp <- sampleMcmc(
+  Msp,
+  thin = thin,
+  transient = transient,
+  samples = samples,
+  nChains = nChains,
+  nParallel = 3,
+  verbose = verbose,
+  initPar = "fixed effects"
+)
+
+end.time <- Sys.time()
+time.taken <- round(end.time - start.time,2)
+time.taken 
+
+filename = paste0("/Users/karol/Desktop/HMSC_4/Msp", 
+                  "_samples_", as.character(samples),
+                  "_thin_", as.character(thin),
+                  ".RData")
+
+
+save(Msp,file = filename)
+
+```
+
+```{r}
+mpost3 = convertToCodaObject(Msp)
+summary(mpost3$Beta)
+
+hist(effectiveSize(mpost3$Beta)) 
+hist(gelman.diag(mpost3$Beta, multivariate=FALSE)$psrf) #~1.0. 1.12
+```
+
+```{r}
+##variance partitioning
+
+VP = computeVariancePartitioning(Msp, group = c(1,2,3,4), groupnames=c("Trema_micrantha","Acnistus_arborescens","Caseria_sylvestris","Capsicum_baccatum"))
+plotVariancePartitioning(Msp, VP = VP)
+```
+
+```{r}
+#coeficientes
+
+postBeta3 <- getPostEstimate(Msp, parName = "Beta")
+
+# Grafica los coeficientes
+plotBeta(Msp, post = postBeta3, param = "Support", supportLevel = 0.95)
+# Grafica los coeficientes
+plotBeta(Msp, post = postBeta3, param = "Mean", supportLevel = 0.95)
+
+
+```
+
+
+```{r}
+
+# Crear matriz de correlación filogenética
+library(MASS)
+library(fields)
+C = vcv(Msp$phyloTree, model = "Brownian", corr = TRUE)
+Bird_species = colnames(C)
+
+# Simular rasgos según la matriz de correlación
+traits = matrix(NA, ncol = 2, nrow = length(Bird_species))
+for (i in 1:2){
+  traits[,i] = matrix(mvrnorm(n = 1, mu = rep(0, length(Bird_species)), Sigma = C))
+}
+rownames(traits) = Bird_species
+colnames(traits) = c("Guild", "Gape")
+traits = as.data.frame(traits)
+
+# Graficar árbol y heatmap
+par(fig = c(0, 0.6, 0, 0.8), mar = c(6, 0, 2, 0))
+plot(Msp$phyloTree, show.tip.label = FALSE)
+
+par(fig = c(0.6, 0.9, 0.025, 0.775), mar = c(6, 0, 2, 0), new = TRUE)
+plot.new()
+image.plot(t(traits), axes = FALSE, legend.width = 3, legend.shrink = 1,
+           col = colorRampPalette(c("blue", "white", "red"))(200)) 
+text(x = 1.1, y = 0.72, srt = 90, "Guild", cex = 0.9, pos = 4)
+text(x = 1.4, y = 0.72, srt = 90, "Gape", cex = 0.9, pos = 4)
+```
+
+```{r}
+postBeta3=getPostEstimate(Msp, parName = "Beta")
+plotBeta(Msp, post = postBeta3, param = "Support", 
+         plotTree = TRUE, supportLevel = 0.95, split =.4, spNamesNumbers = c(F,F))
+
+```
+
+```{r}
+library(corrplot) 
+OmegaCorr= computeAssociations(Msp)
+supportLevel = 0.95
+toPlot= ((OmegaCorr[[1]]$support>supportLevel) + (OmegaCorr[[1]]$support>(1-supportLevel))>0)*OmegaCorr[[1]]$mean
+corrplot(toPlot, method="color", col=colorRampPalette(c("blue", "white","red"))(200), tl.cex=.6, tl.col="black", title=paste("random effect level: Site", Msp$rLs[1]), mar=c(0,0,1,0))
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+#try: formula=Fruit_size
+
+```{r}
+
+nChains = 4 # 4 is most recomendent
+samples = 30000
+thin = 40
+transient = 1000*thin # burn-in
+verbose=10*thin #how frequent you see the mcmc progress
+
+Msp2= Hmsc( Y=Y, XData = XData3, XFormula=XFormula2, studyDesign=studyDesign1, distr="poisson", ranLevels=list(site=rLs)) 
+
+start.time <- Sys.time()
+Msp2 <- sampleMcmc(
+  Msp2,
+  thin = thin,
+  transient = transient,
+  samples = samples,
+  nChains = nChains,
+  nParallel = 3,
+  verbose = verbose,
+  initPar = "fixed effects"
+)
+
+end.time <- Sys.time()
+time.taken <- round(end.time - start.time,2)
+time.taken 
+
+filename = paste0("/Users/karol/Desktop/HMSC_4/Msp2", 
+                  "_samples_", as.character(samples),
+                  "_thin_", as.character(thin),
+                  ".RData")
+
+
+save(Msp2,file = filename)
+load("/Users/karol/Desktop/HMSC_4/Msp2_samples_50000_thin_40.RData")
+
+```
+
+```{r}
+
+# Predicciones del modelo
+predsP <- computePredictedValues(Msp2, expected = FALSE)
+
+# Guarda los resultados del ajuste en OTRA variable (NO en M1a)
+fit_metrics2 <- evaluateModelFit(Msp2, predY = predsP)
+
+# Muestra métricas
+mean(fit_metrics2$RMSE)       #4.832421
+                                   
+mean(fit_metrics2$SR2, na.rm = TRUE) #0.1826396
+```
+
+```{r}
+mpost3 = convertToCodaObject(Msp2)
+summary(mpost3$Beta)
+
+hist(effectiveSize(mpost3$Beta)) 
+hist(gelman.diag(mpost3$Beta, multivariate=FALSE)$psrf)#1-5
+##gelman.diag(mpost3$Beta, multivariate=FALSE)$psrf
+```
+
+
+```{r}
+#coeficientes
+
+postBeta3 <- getPostEstimate(Msp2, parName = "Beta")
+
+# Grafica los coeficientes
+plotBeta(Msp2, post = postBeta3, param = "Mean", supportLevel = 0.95)
+
+```
+
+```{r}
+postBeta3=getPostEstimate(Msp2, parName = "Beta")
+plotBeta(Msp2, post = postBeta3, param = "Mean", 
+         plotTree = TRUE, supportLevel = 0.95, split =.4, spNamesNumbers = c(F,F))
+
+```
+
+
+```{r}
+##variance partitioning
+
+VP = computeVariancePartitioning(Msp2, group = c(1,2,3,4), groupnames=c("Trema_micrantha","Acnistus_arborescens","Caseria_sylvestris","Capsicum_baccatum"))
+plotVariancePartitioning(Msp2, VP = VP)
+```
+
+```{r}
+
+mpost3 = convertToCodaObject(Msp2)
+sum_Msp2<-summary(mpost3$Beta)
+
+library(tibble)
+library(dplyr)
+library(tidyr)
+
+Resul1<-as.data.frame(sum_Msp2[[1]])
+Resul1 <- tibble::rownames_to_column(Resul1, "Beta")
+Resul2<-as.data.frame(sum_Msp2[[2]])
+Resul2 <- tibble::rownames_to_column(Resul2, "Beta")
+Result_Msp2<-full_join(Resul1,Resul2, by ="Beta") # dim 65  10
+
+#change names to avoid errors in the code
+Result_Msp2<-Result_Msp2 %>% 
+  rename(
+    min = "2.5%",
+    max = "97.5%"
+    )
+
+Result_Msp2<-Result_Msp2 %>% 
+  rename(
+    M25 = "25%",
+    M75 = "75%"
+    )
+
+```
+
+```{r}
+library(MCMCvis)
+
+MCMCplot(mpost3$Beta,
+         ci = c(50, 90),
+         ref_ovl = TRUE)
+```
+
+```{r}
+MCMCplot(Msp2, 
+         params = 'mpost3$Beta', 
+         ci = c(50, 90))
+
+MCMCplot(mpost3$Beta,
+         params = "Trema",
+         exact = FALSE,
+         ci = c(50, 90),
+         ref_ovl = TRUE)
+
+
+```
